@@ -1,0 +1,276 @@
+<!DOCTYPE html>
+<html lang="zh-Hant">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>ETF 配息追蹤</title>
+<style>
+  :root {
+    --bg: #0f1419;
+    --panel: #1a1f2e;
+    --panel-2: #232938;
+    --border: #2d3548;
+    --text: #e6e9ef;
+    --text-dim: #8b94a8;
+    --accent: #4ade80;
+    --danger: #f87171;
+    --warn: #fbbf24;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; padding: 20px;
+    background: var(--bg); color: var(--text);
+    font-family: -apple-system, "Noto Sans TC", sans-serif;
+    max-width: 800px; margin: 0 auto;
+  }
+  h1 { font-size: 1.5rem; margin: 0 0 4px; }
+  .subtitle { color: var(--text-dim); font-size: 0.9rem; margin-bottom: 20px; }
+  .panel {
+    background: var(--panel); border: 1px solid var(--border);
+    border-radius: 12px; padding: 16px; margin-bottom: 16px;
+  }
+  .panel h2 { font-size: 1rem; margin: 0 0 12px; color: var(--text-dim); font-weight: 500; }
+  .form-row {
+    display: grid; grid-template-columns: 1fr 1fr 1fr auto;
+    gap: 8px; margin-bottom: 8px;
+  }
+  @media (max-width: 600px) {
+    .form-row { grid-template-columns: 1fr 1fr; }
+  }
+  input {
+    background: var(--panel-2); border: 1px solid var(--border);
+    color: var(--text); padding: 10px 12px; border-radius: 8px;
+    font-size: 0.95rem; width: 100%;
+  }
+  input:focus { outline: none; border-color: var(--accent); }
+  button {
+    background: var(--accent); color: #0a0e16; border: none;
+    padding: 10px 16px; border-radius: 8px; font-weight: 600;
+    cursor: pointer; font-size: 0.95rem;
+  }
+  button:hover { opacity: 0.9; }
+  button.ghost {
+    background: transparent; color: var(--text);
+    border: 1px solid var(--border);
+  }
+  button.danger { background: var(--danger); color: white; }
+  table { width: 100%; border-collapse: collapse; }
+  th, td { padding: 10px 8px; text-align: left; border-bottom: 1px solid var(--border); font-size: 0.9rem; }
+  th { color: var(--text-dim); font-weight: 500; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 12px; }
+  .gist-config {
+    display: grid; grid-template-columns: 1fr; gap: 8px;
+  }
+  .status { font-size: 0.85rem; color: var(--text-dim); margin-top: 8px; }
+  .status.ok { color: var(--accent); }
+  .status.err { color: var(--danger); }
+  .empty { color: var(--text-dim); text-align: center; padding: 24px; font-size: 0.9rem; }
+</style>
+</head>
+<body>
+  <h1>ETF 配息追蹤</h1>
+  <div class="subtitle">每月 1 號自動透過 Telegram 通知本月除息預告</div>
+
+  <!-- Gist 設定 -->
+  <div class="panel">
+    <h2>Gist 同步設定</h2>
+    <div class="gist-config">
+      <input type="text" id="gistId" placeholder="Gist ID (e.g. abc123def456...)">
+      <input type="password" id="gistToken" placeholder="GitHub Personal Access Token (gist scope)">
+      <div class="actions">
+        <button onclick="saveGistConfig()">儲存設定</button>
+        <button class="ghost" onclick="syncToGist()">⬆ 上傳到 Gist</button>
+      </div>
+      <div id="gistStatus" class="status"></div>
+    </div>
+  </div>
+
+  <!-- 新增持股 -->
+  <div class="panel">
+    <h2>新增持股</h2>
+    <div class="form-row">
+      <input type="text" id="symbol" placeholder="代號 (如 0056)">
+      <input type="number" id="shares" placeholder="股數" min="0" step="1">
+      <input type="number" id="costPrice" placeholder="進價" min="0" step="0.01">
+      <button onclick="addHolding()">新增</button>
+    </div>
+    <div class="status">提示：股數請輸入「股」（1 張 = 1000 股）</div>
+  </div>
+
+  <!-- 持股清單 -->
+  <div class="panel">
+    <h2>持股清單</h2>
+    <div id="holdingsContainer">
+      <div class="empty">尚無持股，請從上方新增</div>
+    </div>
+  </div>
+
+<script>
+const STORAGE_KEY = 'etf_holdings';
+const GIST_KEY = 'etf_gist_config';
+
+// ---------- 持股管理 ----------
+function getHoldings() {
+  try { return JSON.parse(localStorage.getItem(STORAGE_KEY) || '[]'); }
+  catch { return []; }
+}
+
+function saveHoldings(holdings) {
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(holdings));
+  renderHoldings();
+}
+
+function addHolding() {
+  const symbol = document.getElementById('symbol').value.trim();
+  const shares = parseInt(document.getElementById('shares').value);
+  const costPrice = parseFloat(document.getElementById('costPrice').value);
+
+  if (!symbol || !shares || shares <= 0) {
+    alert('請輸入有效的代號與股數');
+    return;
+  }
+
+  const holdings = getHoldings();
+  const existing = holdings.findIndex(h => h.symbol === symbol);
+  const newH = { symbol, shares, costPrice: costPrice || 0 };
+
+  if (existing >= 0) {
+    if (!confirm(`${symbol} 已存在，要覆蓋嗎？`)) return;
+    holdings[existing] = newH;
+  } else {
+    holdings.push(newH);
+  }
+  saveHoldings(holdings);
+
+  document.getElementById('symbol').value = '';
+  document.getElementById('shares').value = '';
+  document.getElementById('costPrice').value = '';
+  document.getElementById('symbol').focus();
+}
+
+function removeHolding(symbol) {
+  if (!confirm(`刪除 ${symbol}？`)) return;
+  saveHoldings(getHoldings().filter(h => h.symbol !== symbol));
+}
+
+function renderHoldings() {
+  const holdings = getHoldings();
+  const container = document.getElementById('holdingsContainer');
+  if (holdings.length === 0) {
+    container.innerHTML = '<div class="empty">尚無持股，請從上方新增</div>';
+    return;
+  }
+  let html = '<table><thead><tr><th>代號</th><th class="num">股數</th><th class="num">張數</th><th class="num">進價</th><th class="num">成本</th><th></th></tr></thead><tbody>';
+  for (const h of holdings) {
+    const lots = (h.shares / 1000).toFixed(2);
+    const cost = h.costPrice ? (h.shares * h.costPrice).toFixed(0) : '—';
+    html += `<tr>
+      <td><strong>${h.symbol}</strong></td>
+      <td class="num">${h.shares.toLocaleString()}</td>
+      <td class="num">${lots}</td>
+      <td class="num">${h.costPrice ? h.costPrice.toFixed(2) : '—'}</td>
+      <td class="num">${cost === '—' ? '—' : Number(cost).toLocaleString()}</td>
+      <td><button class="ghost" onclick="removeHolding('${h.symbol}')">刪除</button></td>
+    </tr>`;
+  }
+  html += '</tbody></table>';
+  container.innerHTML = html;
+}
+
+// ---------- Gist 同步 ----------
+function getGistConfig() {
+  try { return JSON.parse(localStorage.getItem(GIST_KEY) || '{}'); }
+  catch { return {}; }
+}
+
+function saveGistConfig() {
+  const cfg = {
+    gistId: document.getElementById('gistId').value.trim(),
+    token: document.getElementById('gistToken').value.trim(),
+  };
+  localStorage.setItem(GIST_KEY, JSON.stringify(cfg));
+  setStatus('設定已儲存', 'ok');
+}
+
+function loadGistConfig() {
+  const cfg = getGistConfig();
+  if (cfg.gistId) document.getElementById('gistId').value = cfg.gistId;
+  if (cfg.token) document.getElementById('gistToken').value = cfg.token;
+}
+
+function setStatus(msg, type = '') {
+  const el = document.getElementById('gistStatus');
+  el.textContent = msg;
+  el.className = 'status ' + type;
+}
+
+async function syncToGist() {
+  const cfg = getGistConfig();
+  if (!cfg.gistId || !cfg.token) {
+    setStatus('請先填入並儲存 Gist ID 與 Token', 'err');
+    return;
+  }
+  setStatus('上傳中...');
+  try {
+    const holdings = getHoldings();
+    const payload = {
+      files: {
+        'holdings.json': {
+          content: JSON.stringify({ updated_at: new Date().toISOString(), holdings }, null, 2)
+        }
+      }
+    };
+    const res = await fetch(`https://api.github.com/gists/${cfg.gistId}`, {
+      method: 'PATCH',
+      headers: {
+        'Authorization': `Bearer ${cfg.token}`,
+        'Accept': 'application/vnd.github+json',
+        'Content-Type': 'application/json',
+      },
+      body: JSON.stringify(payload),
+    });
+    if (!res.ok) throw new Error(`HTTP ${res.status}: ${await res.text()}`);
+    setStatus(`✓ 已上傳 ${holdings.length} 筆持股 (${new Date().toLocaleString('zh-TW')})`, 'ok');
+  } catch (e) {
+    setStatus(`上傳失敗: ${e.message}`, 'err');
+  }
+}
+
+async function loadFromGist(silent = false) {
+  const cfg = getGistConfig();
+  if (!cfg.gistId) {
+    if (!silent) setStatus('請先填入 Gist ID', 'err');
+    return;
+  }
+  if (!silent) setStatus('下載中...');
+  try {
+    const headers = { 'Accept': 'application/vnd.github+json' };
+    if (cfg.token) headers['Authorization'] = `Bearer ${cfg.token}`;
+    const res = await fetch(`https://api.github.com/gists/${cfg.gistId}`, { headers });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const data = await res.json();
+    const file = data.files['holdings.json'];
+    if (!file) throw new Error('Gist 中找不到 holdings.json');
+    const parsed = JSON.parse(file.content);
+    if (!Array.isArray(parsed.holdings)) throw new Error('資料格式錯誤');
+    saveHoldings(parsed.holdings);
+    if (!silent) {
+      setStatus(`✓ 已下載 ${parsed.holdings.length} 筆持股`, 'ok');
+    } else {
+      setStatus(`✓ 已從 Gist 同步 ${parsed.holdings.length} 筆持股 (${new Date().toLocaleTimeString('zh-TW')})`, 'ok');
+    }
+  } catch (e) {
+    if (!silent) setStatus(`下載失敗: ${e.message}`, 'err');
+    else console.warn('自動同步 Gist 失敗:', e.message);
+  }
+}
+
+// 初始化
+loadGistConfig();
+renderHoldings();
+// 自動從 Gist 同步最新資料（如果有設定）
+loadFromGist(true);
+</script>
+</body>
+</html>
